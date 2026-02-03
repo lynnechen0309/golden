@@ -1,0 +1,1129 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>社區管理小幫手</title>
+    
+    <!-- 載入 Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    
+    <!-- 載入 Babel (鎖定穩定版本) -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.6/babel.min.js"></script>
+
+    <style>
+        /* 確保字體在各平台顯示一致 */
+        body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+    </style>
+</head>
+<body class="bg-[#FDFCF8]">
+    <div id="root"></div>
+
+    <!-- 主程式邏輯 -->
+    <!-- 修正重點：移除 'env' preset，只保留 'react'，避免將 import 轉譯為 require -->
+    <script type="text/babel" data-type="module" data-presets="react">
+        // --- 匯入依賴函式庫 ---
+        // 確保 React 與 ReactDOM 版本一致並共享依賴
+        import React, { useState, useEffect } from 'https://esm.sh/react@18.2.0';
+        import { createRoot } from 'https://esm.sh/react-dom@18.2.0/client?deps=react@18.2.0';
+        import { Calendar, CheckSquare, Phone, Plus, Trash2, Edit2, X, Search, MapPin, Clock, AlertCircle, ChevronLeft, ChevronRight, ArrowLeft, FileText, Users, Download, Settings, RotateCcw } from 'https://esm.sh/lucide-react@0.263.1?deps=react@18.2.0';
+        
+        // --- Firebase SDK 匯入 ---
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-app.js";
+        import { getAuth, signInAnonymously, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-auth.js";
+        import { getFirestore, collection, addDoc, updateDoc, deleteDoc, doc, onSnapshot, setDoc } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-firestore.js";
+
+        // --- Firebase 設定 ---
+        const firebaseConfig = {
+            apiKey: "AIzaSyAJ_b9BiX1zT7WFu8f08uoKxeV8vgDUHz4",
+            authDomain: "fuktrip.firebaseapp.com",
+            projectId: "fuktrip",
+            storageBucket: "fuktrip.firebasestorage.app",
+            messagingSenderId: "663462561018",
+            appId: "1:663462561018:web:d0c9f00c9fed0253a2b543",
+            measurementId: "G-KME94X3EKH"
+        };
+
+        // 初始化 Firebase
+        const app = initializeApp(firebaseConfig);
+        const auth = getAuth(app);
+        const db = getFirestore(app);
+
+        // 使用預設 App ID
+        const appId = 'community-manager-production';
+
+        function App() {
+            const [activeTab, setActiveTab] = useState('calendar'); 
+            const [user, setUser] = useState(null);
+            
+            // 數據狀態
+            const [events, setEvents] = useState([]);
+            const [todos, setTodos] = useState([]);
+            const [vendors, setVendors] = useState([]);
+            // 班表設定狀態 (偏移天數)
+            const [scheduleSettings, setScheduleSettings] = useState({ offset: 0 });
+
+            // Modal 狀態
+            const [isModalOpen, setIsModalOpen] = useState(false);
+            const [modalType, setModalType] = useState(null); 
+            const [editingItem, setEditingItem] = useState(null);
+
+            // --- 1. 初始化 Auth ---
+            useEffect(() => {
+                const initAuth = async () => {
+                    try {
+                        await signInAnonymously(auth);
+                    } catch (error) {
+                        console.error("Auth Error:", error);
+                    }
+                };
+                initAuth();
+                
+                const unsubscribe = onAuthStateChanged(auth, (currentUser) => {
+                    setUser(currentUser);
+                });
+                return () => unsubscribe();
+            }, []);
+
+            // --- 2. 監聽 Firestore 資料 ---
+            useEffect(() => {
+                if (!user) return;
+
+                // 建立資料庫參考路徑
+                const eventsRef = collection(db, 'artifacts', appId, 'public', 'data', 'events');
+                const todosRef = collection(db, 'artifacts', appId, 'public', 'data', 'todos');
+                const vendorsRef = collection(db, 'artifacts', appId, 'public', 'data', 'vendors');
+                const settingsRef = doc(db, 'artifacts', appId, 'public', 'data', 'settings', 'schedule');
+
+                const unsubEvents = onSnapshot(eventsRef, (snapshot) => {
+                    const data = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+                    setEvents(data);
+                }, (error) => console.error("Events sync error:", error));
+
+                const unsubTodos = onSnapshot(todosRef, (snapshot) => {
+                    const data = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+                    setTodos(data);
+                }, (error) => console.error("Todos sync error:", error));
+
+                const unsubVendors = onSnapshot(vendorsRef, (snapshot) => {
+                    const data = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+                    setVendors(data);
+                }, (error) => console.error("Vendors sync error:", error));
+
+                const unsubSettings = onSnapshot(settingsRef, (docSnap) => {
+                    if (docSnap.exists()) {
+                        setScheduleSettings(docSnap.data());
+                    } else {
+                        setScheduleSettings({ offset: 0 });
+                    }
+                });
+
+                return () => {
+                    unsubEvents();
+                    unsubTodos();
+                    unsubVendors();
+                    unsubSettings();
+                };
+            }, [user]);
+
+            // 更新班表偏移量
+            const updateScheduleOffset = async (newOffset) => {
+                if (!user) return;
+                try {
+                    const settingsRef = doc(db, 'artifacts', appId, 'public', 'data', 'settings', 'schedule');
+                    await setDoc(settingsRef, { offset: newOffset }, { merge: true });
+                } catch (error) {
+                    console.error("Update schedule settings error:", error);
+                    alert("設定更新失敗");
+                }
+            };
+
+            // 渲染當前頁面
+            const renderContent = () => {
+                switch (activeTab) {
+                    case 'calendar':
+                        return (
+                            <CalendarView 
+                                events={events} 
+                                setEvents={setEvents} 
+                                openModal={(type, item) => openModal(type, item)} 
+                            />
+                        );
+                    case 'todo':
+                        return (
+                            <TodoView 
+                                todos={todos} 
+                                setTodos={setTodos} 
+                                openModal={(type, item) => openModal(type, item)} 
+                            />
+                        );
+                    case 'vendors':
+                        return (
+                            <VendorView 
+                                vendors={vendors} 
+                                setVendors={setVendors} 
+                                openModal={(type, item) => openModal(type, item)} 
+                            />
+                        );
+                    case 'schedule':
+                        return (
+                            <ScheduleView 
+                                settings={scheduleSettings}
+                                onUpdateOffset={updateScheduleOffset}
+                            />
+                        );
+                    default:
+                        return null;
+                }
+            };
+
+            const openModal = (type, item = null) => {
+                setModalType(type);
+                setEditingItem(item);
+                setIsModalOpen(true);
+            };
+
+            // --- 資料儲存邏輯 ---
+            const handleSave = async (data) => {
+                if (!user) return;
+
+                try {
+                    if (modalType.includes('Event')) {
+                        const collectionRef = collection(db, 'artifacts', appId, 'public', 'data', 'events');
+                        if (editingItem && editingItem.id) {
+                            await updateDoc(doc(collectionRef, editingItem.id), data);
+                        } else {
+                            await addDoc(collectionRef, data);
+                        }
+                    } else if (modalType.includes('Todo')) {
+                        const collectionRef = collection(db, 'artifacts', appId, 'public', 'data', 'todos');
+                        if (editingItem && editingItem.id) {
+                            await updateDoc(doc(collectionRef, editingItem.id), data);
+                        } else {
+                            await addDoc(collectionRef, { ...data, completed: false });
+                        }
+                    } else if (modalType.includes('Vendor')) {
+                        const collectionRef = collection(db, 'artifacts', appId, 'public', 'data', 'vendors');
+                        if (editingItem && editingItem.id) {
+                            await updateDoc(doc(collectionRef, editingItem.id), data);
+                        } else {
+                            await addDoc(collectionRef, data);
+                        }
+                    }
+                    setIsModalOpen(false);
+                    setEditingItem(null);
+                } catch (error) {
+                    console.error("Save error:", error);
+                    alert("儲存失敗，請檢查網路連線");
+                }
+            };
+
+            // --- 資料刪除邏輯 ---
+            const handleDelete = async (id, type) => {
+                if (!user) return;
+                if (confirm('確定要刪除嗎？')) {
+                    try {
+                        let collectionName = '';
+                        if (type === 'event') collectionName = 'events';
+                        if (type === 'todo') collectionName = 'todos';
+                        if (type === 'vendor') collectionName = 'vendors';
+
+                        if (collectionName) {
+                            await deleteDoc(doc(db, 'artifacts', appId, 'public', 'data', collectionName, id));
+                        }
+                    } catch (error) {
+                        console.error("Delete error:", error);
+                        alert("刪除失敗");
+                    }
+                }
+            };
+
+            // 待辦事項切換完成狀態
+            const toggleTodoComplete = async (todo) => {
+                if (!user) return;
+                try {
+                    const todoRef = doc(db, 'artifacts', appId, 'public', 'data', 'todos', todo.id);
+                    await updateDoc(todoRef, { completed: !todo.completed });
+                } catch (error) {
+                    console.error("Toggle error:", error);
+                }
+            };
+
+            return (
+                <div className="min-h-screen bg-[#FDFCF8] text-stone-700 font-sans selection:bg-[#EBE5DE] selection:text-[#8B7355] pb-24 relative overflow-hidden">
+                    {/* 裝飾背景 */}
+                    <div className="absolute top-[-10%] left-[-10%] w-[50%] h-[50%] rounded-full bg-[#F5F0E6] blur-3xl pointer-events-none opacity-80" />
+                    <div className="absolute bottom-[10%] right-[-5%] w-[40%] h-[40%] rounded-full bg-[#EBE5DE] blur-3xl pointer-events-none opacity-60" />
+
+                    {/* 頂部 Header */}
+                    <header className="px-6 pt-12 pb-6 flex justify-between items-center sticky top-0 z-10 bg-[#FDFCF8]/90 backdrop-blur-md">
+                        <div>
+                            <h1 className="text-2xl font-bold text-[#57534E] tracking-tight">
+                                社區小幫手
+                            </h1>
+                            <p className="text-[#A8A29E] text-xs mt-1 font-medium">Warm & Cozy Management</p>
+                        </div>
+                    </header>
+
+                    {/* 主要內容區 */}
+                    <main className="px-4 max-w-md mx-auto space-y-6">
+                        {!user ? (
+                            <div className="flex justify-center py-20 text-[#A8A29E]">連線中...</div>
+                        ) : (
+                            renderContent()
+                        )}
+                    </main>
+
+                    {/* 底部懸浮導航列 */}
+                    <nav className="fixed bottom-6 left-1/2 -translate-x-1/2 w-[95%] max-w-md bg-white/95 backdrop-blur-xl border border-[#EBE5DE] shadow-xl shadow-[#8B7355]/5 rounded-2xl flex justify-around p-2 z-50 ring-1 ring-[#8B7355]/5">
+                        <NavButton 
+                            active={activeTab === 'calendar'} 
+                            onClick={() => setActiveTab('calendar')} 
+                            icon={<Calendar size={20} />} 
+                            label="日程" 
+                        />
+                        <NavButton 
+                            active={activeTab === 'todo'} 
+                            onClick={() => setActiveTab('todo')} 
+                            icon={<CheckSquare size={20} />} 
+                            label="待辦" 
+                        />
+                        <NavButton 
+                            active={activeTab === 'vendors'} 
+                            onClick={() => setActiveTab('vendors')} 
+                            icon={<Phone size={20} />} 
+                            label="廠商" 
+                        />
+                        <NavButton 
+                            active={activeTab === 'schedule'} 
+                            onClick={() => setActiveTab('schedule')} 
+                            icon={<Users size={20} />} 
+                            label="班表" 
+                        />
+                    </nav>
+
+                    {/* 通用 Modal */}
+                    {isModalOpen && (
+                        <Modal 
+                            type={modalType} 
+                            data={editingItem} 
+                            onClose={() => setIsModalOpen(false)} 
+                            onSave={handleSave} 
+                            onDelete={handleDelete}
+                        />
+                    )}
+                </div>
+            );
+        }
+
+        // --- 子組件 ---
+
+        const NavButton = ({ active, onClick, icon, label }) => (
+            <button 
+                onClick={onClick}
+                className={`flex flex-col items-center justify-center w-full py-2 rounded-xl transition-all duration-500 ease-out ${
+                    active 
+                        ? 'bg-[#F5F0E6] text-[#8B7355] translate-y-[-2px]' 
+                        : 'text-[#A8A29E] hover:text-[#8B7355] hover:bg-[#FAF9F6]'
+                }`}
+            >
+                {icon}
+                <span className="text-[10px] font-medium mt-1">{label}</span>
+            </button>
+        );
+
+        // 4. 管理員班表視圖
+        const ScheduleView = ({ settings, onUpdateOffset }) => {
+            const [currentYear, setCurrentYear] = useState(new Date().getFullYear());
+            const [currentMonth, setCurrentMonth] = useState(new Date().getMonth()); 
+            const [showSettings, setShowSettings] = useState(false);
+
+            const ANCHOR_DATE = new Date('2023-10-01T00:00:00');
+
+            const getGuardForDate = (date) => {
+                const target = new Date(date);
+                target.setHours(0, 0, 0, 0);
+                const anchor = new Date(ANCHOR_DATE);
+                anchor.setHours(0, 0, 0, 0);
+
+                const diffTime = target.getTime() - anchor.getTime();
+                const diffDays = Math.floor(diffTime / (1000 * 60 * 60 * 24));
+                
+                const effectiveDiffDays = diffDays + (settings?.offset || 0);
+                const cycleIndex = ((effectiveDiffDays % 4) + 4) % 4;
+
+                if (cycleIndex === 0 || cycleIndex === 1) {
+                    return { name: '王世詮', type: 'wang' };
+                } else {
+                    return { name: '陳朝來', type: 'chen' };
+                }
+            };
+
+            const changeMonth = (offset) => {
+                let newMonth = currentMonth + offset;
+                let newYear = currentYear;
+                
+                if (newMonth > 11) {
+                    newMonth = 0;
+                    newYear += 1;
+                } else if (newMonth < 0) {
+                    newMonth = 11;
+                    newYear -= 1;
+                }
+                
+                setCurrentMonth(newMonth);
+                setCurrentYear(newYear);
+            };
+
+            const downloadExcel = () => {
+                // 為了讓 Excel 正確讀取樣式，我們改用 bgcolor 屬性，這是最穩定的方式
+                const borderStyle = 'border: 1px solid #000; padding: 5px; text-align: center;';
+                const dayColStyle = 'width: 0.1cm;'; // 您要求的 0.1公分欄寬
+                const headerStyle = 'font-weight: bold;';
+                const monthLabelStyle = 'font-weight: bold; vertical-align: middle;';
+
+                // 定義顏色代碼
+                const colorWeekend = '#FFCCCC'; // 週末紅底
+                const colorHeader = '#E0E0E0';  // 表頭灰底
+                const colorMonth = '#F0F0F0';   // 月份標籤灰底
+                const colorChen = '#E0F2FE';    // 陳朝來藍底
+                const colorWang = '#ECFCCB';    // 王世詮綠底
+                const colorInvalid = '#CCCCCC'; // 無效日期灰底
+
+                // 建立 HTML Table 內容
+                let html = `
+                    <html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel" xmlns="http://www.w3.org/TR/REC-html40">
+                    <head>
+                        <meta charset="UTF-8">
+                    </head>
+                    <body>
+                    <table style="border-collapse: collapse; font-family: sans-serif;">
+                `;
+
+                // 產生連續三個月的資料
+                for (let i = 0; i < 3; i++) {
+                    // 計算該月正確的年份與月份
+                    let tempDate = new Date(currentYear, currentMonth + i, 1);
+                    let year = tempDate.getFullYear();
+                    let month = tempDate.getMonth();
+                    let daysInMonth = new Date(year, month + 1, 0).getDate();
+                    let monthLabel = `${month + 1}月份`;
+
+                    // Row 1: 日期 (1~31)
+                    html += `<tr><td rowspan="4" style="${borderStyle} ${monthLabelStyle}" bgcolor="${colorMonth}">${monthLabel}</td>`;
+                    html += `<td style="${borderStyle} ${headerStyle}" bgcolor="${colorHeader}">日期</td>`;
+                    for (let d = 1; d <= 31; d++) {
+                        if (d <= daysInMonth) {
+                            html += `<td style="${borderStyle} ${dayColStyle}">${d}</td>`;
+                        } else {
+                            html += `<td style="${borderStyle} ${dayColStyle}" bgcolor="${colorInvalid}"></td>`;
+                        }
+                    }
+                    html += '</tr>';
+
+                    // Row 2: 星期
+                    html += `<tr><td style="${borderStyle} ${headerStyle}" bgcolor="${colorHeader}">星期</td>`;
+                    for (let d = 1; d <= 31; d++) {
+                        if (d <= daysInMonth) {
+                            let dateObj = new Date(year, month, d);
+                            let dayOfWeek = dateObj.getDay(); // 0=Sun, 6=Sat
+                            let dayChar = ['日', '一', '二', '三', '四', '五', '六'][dayOfWeek];
+                            let isWeekend = dayOfWeek === 0 || dayOfWeek === 6;
+                            // 使用 bgcolor 屬性設定週末紅底
+                            html += `<td style="${borderStyle} ${dayColStyle}" ${isWeekend ? `bgcolor="${colorWeekend}"` : ''}>${dayChar}</td>`;
+                        } else {
+                            html += `<td style="${borderStyle} ${dayColStyle}" bgcolor="${colorInvalid}"></td>`;
+                        }
+                    }
+                    html += '</tr>';
+
+                    // Row 3: 陳朝來
+                    html += `<tr><td style="${borderStyle}" bgcolor="${colorChen}">陳朝來</td>`;
+                    for (let d = 1; d <= 31; d++) {
+                        if (d <= daysInMonth) {
+                            let dateStr = `${year}-${String(month + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+                            let guard = getGuardForDate(dateStr);
+                            let isWork = guard.type === 'chen';
+                            html += `<td style="${borderStyle} ${dayColStyle}">${isWork ? '日' : ''}</td>`;
+                        } else {
+                            html += `<td style="${borderStyle} ${dayColStyle}" bgcolor="${colorInvalid}"></td>`;
+                        }
+                    }
+                    html += '</tr>';
+
+                    // Row 4: 王世詮
+                    html += `<tr><td style="${borderStyle}" bgcolor="${colorWang}">王世詮</td>`;
+                    for (let d = 1; d <= 31; d++) {
+                        if (d <= daysInMonth) {
+                            let dateStr = `${year}-${String(month + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+                            let guard = getGuardForDate(dateStr);
+                            let isWork = guard.type === 'wang';
+                            html += `<td style="${borderStyle} ${dayColStyle}">${isWork ? '日' : ''}</td>`;
+                        } else {
+                            html += `<td style="${borderStyle} ${dayColStyle}" bgcolor="${colorInvalid}"></td>`;
+                        }
+                    }
+                    html += '</tr>';
+                    
+                    // 分隔行 (視覺調整用)
+                    html += `<tr><td colspan="33" style="height: 10px; border: none;"></td></tr>`;
+                }
+
+                html += '</table></body></html>';
+
+                // 觸發下載
+                const blob = new Blob([html], { type: 'application/vnd.ms-excel' });
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = `管理員班表_${currentYear}_${currentMonth+1}-${currentMonth+3}月.xls`;
+                a.click();
+                URL.revokeObjectURL(url);
+            };
+
+            const daysInMonth = new Date(currentYear, currentMonth + 1, 0).getDate();
+            const startDay = new Date(currentYear, currentMonth, 1).getDay();
+            const today = new Date();
+
+            return (
+                <div className="animate-in fade-in slide-in-from-bottom-4 duration-500 pb-20">
+                    <div className="flex gap-2 sticky top-20 z-20 mb-4">
+                        <div className="flex-1 flex justify-between items-center bg-white p-3 rounded-2xl shadow-sm border border-[#EBE5DE]">
+                            <button onClick={() => changeMonth(-1)} className="p-2 hover:bg-[#F5F0E6] rounded-full text-[#A8A29E] transition-colors">
+                                <ChevronLeft size={20} />
+                            </button>
+                            <h2 className="text-lg font-bold text-[#57534E] tracking-tight">
+                                {currentYear} 年 {currentMonth + 1} 月
+                            </h2>
+                            <button onClick={() => changeMonth(1)} className="p-2 hover:bg-[#F5F0E6] rounded-full text-[#A8A29E] transition-colors">
+                                <ChevronRight size={20} />
+                            </button>
+                        </div>
+                        
+                        <button 
+                            onClick={downloadExcel}
+                            className="bg-[#8B7355] text-white p-3 rounded-2xl shadow-sm hover:bg-[#6D5D4B] transition-colors flex items-center justify-center"
+                            title="下載3個月班表(Excel)"
+                        >
+                            <Download size={24} />
+                        </button>
+                    </div>
+
+                    <div className="flex gap-4 mb-4 justify-center">
+                        <div className="flex items-center gap-2">
+                            <div className="w-3 h-3 rounded-full bg-[#ECFCCB] border border-[#D9F99D]"></div>
+                            <span className="text-xs text-[#57534E]">王世詮 (早班)</span>
+                        </div>
+                        <div className="flex items-center gap-2">
+                            <div className="w-3 h-3 rounded-full bg-[#E0F2FE] border border-[#BAE6FD]"></div>
+                            <span className="text-xs text-[#57534E]">陳朝來 (早班)</span>
+                        </div>
+                    </div>
+
+                    <div className="bg-white p-4 rounded-3xl shadow-sm border border-[#EBE5DE]">
+                        <div className="grid grid-cols-7 gap-1 text-center text-xs font-bold text-[#A8A29E] mb-2">
+                            {['日', '一', '二', '三', '四', '五', '六'].map(d => <div key={d}>{d}</div>)}
+                        </div>
+
+                        <div className="grid grid-cols-7 gap-1">
+                            {Array.from({ length: startDay }).map((_, i) => <div key={`empty-${i}`} />)}
+                            {Array.from({ length: daysInMonth }).map((_, i) => {
+                                const day = i + 1;
+                                const dateStr = `${currentYear}-${String(currentMonth + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+                                const guard = getGuardForDate(dateStr);
+                                const isToday = today.toDateString() === new Date(dateStr).toDateString();
+                                
+                                const isWang = guard.type === 'wang';
+                                const bgColor = isWang ? 'bg-[#ECFCCB]' : 'bg-[#E0F2FE]';
+                                const textColor = isWang ? 'text-[#365314]' : 'text-[#075985]';
+                                const borderColor = isWang ? 'border-[#D9F99D]' : 'border-[#BAE6FD]';
+
+                                return (
+                                    <div 
+                                        key={day}
+                                        className={`aspect-[0.8] flex flex-col items-center justify-between py-1.5 rounded-xl border ${borderColor} ${bgColor} ${isToday ? 'ring-2 ring-[#8B7355] ring-offset-2' : ''} transition-all`}
+                                    >
+                                        <span className={`text-[10px] ${textColor} font-medium opacity-60`}>{day}</span>
+                                        <span className={`text-xs font-bold ${textColor}`}>
+                                            {guard.name.charAt(0)}
+                                        </span>
+                                    </div>
+                                );
+                            })}
+                        </div>
+                    </div>
+                    
+                    <div className="mt-6">
+                        <button 
+                            onClick={() => setShowSettings(!showSettings)}
+                            className="flex items-center gap-2 text-xs font-bold text-[#8B7355] bg-[#F5F0E6] px-3 py-2 rounded-lg hover:bg-[#EBE5DE] transition-colors mb-2 w-full justify-center"
+                        >
+                            <Settings size={14} />
+                            {showSettings ? "隱藏班表校正工具" : "開啟班表校正工具"}
+                        </button>
+                        
+                        {showSettings && (
+                            <div className="p-4 bg-white rounded-2xl border border-[#EBE5DE] shadow-sm animate-in slide-in-from-top-2">
+                                <div className="flex items-center justify-between mb-3">
+                                    <span className="text-xs font-bold text-[#57534E]">目前偏移調整: {settings.offset > 0 ? `+${settings.offset}` : settings.offset} 天</span>
+                                    <button onClick={() => onUpdateOffset(0)} className="text-[10px] text-[#A8A29E] flex items-center gap-1 hover:text-[#8B7355]">
+                                        <RotateCcw size={10} /> 重置
+                                    </button>
+                                </div>
+                                
+                                <div className="grid grid-cols-3 gap-2">
+                                    <button 
+                                        onClick={() => onUpdateOffset((settings.offset || 0) - 1)}
+                                        className="py-2 px-1 rounded-xl bg-[#F5F5F4] text-xs font-bold text-[#57534E] border border-[#EBE5DE] hover:bg-[#E7E5E4]"
+                                    >
+                                        往後延1天 (-1)
+                                    </button>
+                                    <button 
+                                        onClick={() => onUpdateOffset((settings.offset || 0) + 1)}
+                                        className="py-2 px-1 rounded-xl bg-[#FDF4FF] text-xs font-bold text-[#86198F] border border-[#F0ABFC] hover:bg-[#FAE8FF]"
+                                    >
+                                        往前挪1天 (+1)
+                                    </button>
+                                    <button 
+                                        onClick={() => onUpdateOffset((settings.offset || 0) + 2)}
+                                        className="py-2 px-1 rounded-xl bg-[#F0FDF4] text-xs font-bold text-[#15803D] border border-[#BBF7D0] hover:bg-[#DCFCE7]"
+                                    >
+                                        往前挪2天 (+2)
+                                    </button>
+                                </div>
+                                <p className="text-[10px] text-[#A8A29E] mt-3 leading-relaxed">
+                                    說明：「往前挪」表示將原本未來的班次提早執行。調整後所有後續日期會自動連動更新。
+                                </p>
+                            </div>
+                        )}
+                    </div>
+
+                    <div className="mt-4 p-4 bg-[#FAF9F6] rounded-2xl border border-[#EBE5DE] text-xs text-[#A8A29E] leading-relaxed">
+                        <p>💡 班表規則：</p>
+                        <p>• 輪班方式為做二休二。</p>
+                        <p>• 系統已根據 2023/10/01 為基準自動推算。</p>
+                        <p>• 如遇換班，請使用上方校正工具調整。</p>
+                    </div>
+                </div>
+            );
+        };
+
+        // 1. 行事曆視圖
+        const CalendarView = ({ events, setEvents, openModal }) => {
+            const [currentYear, setCurrentYear] = useState(new Date().getFullYear());
+            const [viewState, setViewState] = useState('year'); 
+            const [selectedMonth, setSelectedMonth] = useState(null); 
+
+            const changeYear = (offset) => {
+                setCurrentYear(currentYear + offset);
+            };
+
+            const handleMonthClick = (monthIndex) => {
+                setSelectedMonth(monthIndex);
+                setViewState('month');
+            };
+
+            const handleBackToYear = () => {
+                setViewState('year');
+                setSelectedMonth(null);
+            };
+
+            const handleDateClick = (dateStr) => {
+                openModal('addEvent', { date: dateStr, time: '09:00', title: '', notes: '' });
+            };
+
+            const getTodayStr = () => {
+                const today = new Date();
+                return `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
+            };
+
+            const YearHeader = () => (
+                <div className="bg-white p-3 rounded-2xl shadow-sm border border-[#EBE5DE] sticky top-20 z-20 mb-4 flex justify-between items-center">
+                    <button onClick={() => changeYear(-1)} className="p-2 hover:bg-[#F5F0E6] rounded-full text-[#A8A29E] transition-colors">
+                        <ChevronLeft size={20} />
+                    </button>
+                    <h2 className="text-lg font-bold text-[#57534E] tracking-tight">
+                        {currentYear} 年
+                    </h2>
+                    <button onClick={() => changeYear(1)} className="p-2 hover:bg-[#F5F0E6] rounded-full text-[#A8A29E] transition-colors">
+                        <ChevronRight size={20} />
+                    </button>
+                </div>
+            );
+
+            if (viewState === 'year') {
+                return (
+                    <div className="animate-in fade-in slide-in-from-bottom-4 duration-500 pb-20">
+                        <YearHeader />
+                        
+                        <div className="grid grid-cols-3 gap-3">
+                            {Array.from({ length: 12 }).map((_, index) => {
+                                const monthEvents = events.filter(e => {
+                                    const d = new Date(e.date);
+                                    return d.getFullYear() === currentYear && d.getMonth() === index;
+                                }).sort((a, b) => new Date(a.date) - new Date(b.date));
+
+                                return (
+                                    <div 
+                                        key={index}
+                                        onClick={() => handleMonthClick(index)}
+                                        className="bg-white rounded-2xl border border-[#EBE5DE] shadow-sm hover:shadow-md hover:border-[#D7C9B6] transition-all cursor-pointer flex flex-col min-h-[110px] relative overflow-hidden group"
+                                    >
+                                        <div className="absolute -right-2 -top-4 text-[60px] font-black text-[#F5F0E6] opacity-60 select-none pointer-events-none group-hover:text-[#EBE5DE] transition-colors">
+                                            {index + 1}
+                                        </div>
+
+                                        <div className="p-3 pb-1 relative z-10">
+                                            <div className="w-7 h-7 rounded-full bg-[#FAF9F6] flex items-center justify-center text-sm font-bold text-[#A8A29E] group-hover:bg-[#F5F0E6] group-hover:text-[#8B7355] transition-colors">
+                                                {index + 1}
+                                            </div>
+                                        </div>
+
+                                        <div className="flex-1 p-2 pt-0 flex flex-col gap-1 relative z-10">
+                                            {monthEvents.length > 0 ? (
+                                                monthEvents.slice(0, 3).map(ev => (
+                                                    <div key={ev.id} className="flex items-center gap-1 text-[10px] text-[#57534E] bg-[#FDFCF8] px-1.5 py-1 rounded border border-[#EBE5DE]">
+                                                        <div className="w-1 h-1 rounded-full bg-[#8B7355] shrink-0" />
+                                                        <span className="truncate">{ev.date.split('-')[2]}日 {ev.title}</span>
+                                                    </div>
+                                                ))
+                                            ) : (
+                                                <div className="flex-1" />
+                                            )}
+                                            
+                                            {monthEvents.length > 3 && (
+                                                <div className="text-[9px] text-[#A8A29E] text-center">
+                                                    還有 {monthEvents.length - 3} 項目...
+                                                </div>
+                                            )}
+                                        </div>
+                                    </div>
+                                );
+                            })}
+                        </div>
+                        
+                        <button 
+                            onClick={() => openModal('addEvent', { date: getTodayStr(), time: '09:00', title: '', notes: '' })}
+                            className="fixed bottom-24 right-6 w-14 h-14 bg-[#8B7355] text-white rounded-2xl shadow-xl shadow-[#8B7355]/30 flex items-center justify-center hover:bg-[#6D5D4B] active:scale-95 transition-all z-40"
+                        >
+                            <Plus size={28} />
+                        </button>
+                        
+                        <p className="text-center text-xs text-[#A8A29E] mt-6">點擊月份方格可查看詳細內容</p>
+                    </div>
+                );
+            }
+
+            return (
+                <div className="animate-in fade-in slide-in-from-right-8 duration-300 pb-20">
+                    <div className="flex items-center gap-2 mb-4 sticky top-20 z-20 bg-[#FDFCF8]/95 py-2 backdrop-blur-sm">
+                        <button 
+                            onClick={handleBackToYear}
+                            className="p-2 bg-white rounded-full border border-[#EBE5DE] shadow-sm text-[#A8A29E] hover:text-[#8B7355]"
+                        >
+                            <ArrowLeft size={20} />
+                        </button>
+                        <h2 className="text-xl font-bold text-[#57534E]">
+                            {currentYear}年 {selectedMonth + 1}月
+                        </h2>
+                    </div>
+
+                    <MonthDetailBlock 
+                        year={currentYear}
+                        monthIndex={selectedMonth}
+                        events={events}
+                        onDateClick={handleDateClick}
+                        onEventClick={(ev) => openModal('editEvent', ev)}
+                    />
+                </div>
+            );
+        };
+
+        const MonthDetailBlock = ({ year, monthIndex, events, onDateClick, onEventClick }) => {
+            const daysInMonth = new Date(year, monthIndex + 1, 0).getDate();
+            const startDay = new Date(year, monthIndex, 1).getDay();
+            const today = new Date();
+
+            const currentMonthEvents = events.filter(e => {
+                const d = new Date(e.date);
+                return d.getFullYear() === year && d.getMonth() === monthIndex;
+            }).sort((a, b) => new Date(a.date) - new Date(b.date));
+
+            return (
+                <div className="space-y-6">
+                    <div className="bg-white p-5 rounded-3xl shadow-sm border border-[#EBE5DE]">
+                        <div className="grid grid-cols-7 gap-1 text-center text-xs font-bold text-[#A8A29E] mb-2">
+                            {['日', '一', '二', '三', '四', '五', '六'].map(d => <div key={d}>{d}</div>)}
+                        </div>
+
+                        <div className="grid grid-cols-7 gap-1">
+                            {Array.from({ length: startDay }).map((_, i) => <div key={`empty-${i}`} />)}
+                            {Array.from({ length: daysInMonth }).map((_, i) => {
+                                const day = i + 1;
+                                const dateStr = `${year}-${String(monthIndex + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+                                const dayEvents = events.filter(e => e.date === dateStr);
+                                const hasEvent = dayEvents.length > 0;
+                                const isToday = today.toDateString() === new Date(dateStr).toDateString();
+
+                                return (
+                                    <div 
+                                        key={day}
+                                        onClick={() => onDateClick(dateStr)}
+                                        className={`aspect-square flex flex-col items-center justify-start pt-1.5 rounded-xl text-sm relative transition-all cursor-pointer border border-transparent
+                                            ${isToday 
+                                                ? 'bg-[#8B7355] text-white shadow-md shadow-[#8B7355]/30' 
+                                                : 'hover:bg-[#F5F0E6] hover:border-[#EBE5DE] text-[#57534E]'
+                                            }
+                                        `}
+                                    >
+                                        <span className="font-medium">{day}</span>
+                                        <div className="flex gap-0.5 mt-1 flex-wrap justify-center px-1">
+                                            {dayEvents.map((_, idx) => (
+                                                <div key={idx} className={`w-1.5 h-1.5 rounded-full ${isToday ? 'bg-white' : 'bg-[#8B7355]'}`} />
+                                            ))}
+                                        </div>
+                                    </div>
+                                );
+                            })}
+                        </div>
+                    </div>
+
+                    <div>
+                        <h3 className="font-bold text-[#57534E] mb-3 px-1 text-sm">本月行程</h3>
+                        <div className="space-y-3">
+                            {currentMonthEvents.length === 0 ? (
+                                <div className="text-center py-10 text-[#A8A29E] bg-[#FAF9F6] rounded-2xl border border-dashed border-[#EBE5DE]">
+                                    <p className="text-xs">點擊上方日期新增行程</p>
+                                </div>
+                            ) : (
+                                currentMonthEvents.map(event => (
+                                    <div 
+                                        key={event.id} 
+                                        onClick={() => onEventClick(event)}
+                                        className="bg-white p-4 rounded-2xl border border-[#EBE5DE] shadow-sm flex items-start gap-4 hover:shadow-md hover:border-[#D7C9B6] transition-all cursor-pointer group"
+                                    >
+                                        <div className="flex flex-col items-center justify-center w-12 h-12 bg-[#F5F0E6] text-[#8B7355] rounded-2xl shrink-0 group-hover:bg-[#8B7355] group-hover:text-white transition-colors">
+                                            <span className="text-sm font-black">{event.date.split('-')[2]}</span>
+                                            <span className="text-[10px]">日</span>
+                                        </div>
+                                        <div className="flex-1 min-w-0 pt-0.5">
+                                            <h4 className="font-bold text-[#57534E] truncate">{event.title}</h4>
+                                            <div className="flex items-center gap-1 text-xs text-[#A8A29E] mt-1">
+                                                <Clock size={12} /> {event.time}
+                                            </div>
+                                            {event.notes && (
+                                                <div className="mt-2 text-xs text-[#8C857B] bg-[#FDFCF8] p-2 rounded-lg border border-[#EBE5DE] flex gap-1.5 items-start">
+                                                    <FileText size={12} className="mt-0.5 shrink-0 opacity-50" />
+                                                    <span className="line-clamp-2">{event.notes}</span>
+                                                </div>
+                                            )}
+                                        </div>
+                                        <Edit2 size={16} className="text-[#D7C9B6] mt-1 opacity-0 group-hover:opacity-100 transition-opacity" />
+                                    </div>
+                                ))
+                            )}
+                        </div>
+                    </div>
+                </div>
+            );
+        };
+
+        const TodoView = ({ todos, setTodos, openModal }) => {
+            const getPriorityColor = (p) => {
+                switch(p) {
+                    case 'high': return 'bg-[#FEF2F2] text-[#B91C1C] border-[#FECACA]'; 
+                    case 'medium': return 'bg-[#FFF7ED] text-[#C2410C] border-[#FFEDD5]'; 
+                    case 'low': return 'bg-[#F0F9FF] text-[#0369A1] border-[#E0F2FE]'; 
+                    default: return 'bg-[#F5F5F4] text-[#57534E]';
+                }
+            };
+
+            const getPriorityLabel = (p) => {
+                switch(p) {
+                    case 'high': return '緊急';
+                    case 'medium': return '一般';
+                    case 'low': return '低';
+                    default: return '';
+                }
+            };
+
+            const toggleComplete = async (todo) => {
+                try {
+                    const todoRef = doc(db, 'artifacts', appId, 'public', 'data', 'todos', todo.id);
+                    await updateDoc(todoRef, { completed: !todo.completed });
+                } catch (error) {
+                    console.error("Toggle error:", error);
+                }
+            };
+
+            const sortedTodos = [...todos].sort((a, b) => {
+                if (a.completed === b.completed) {
+                    const priorityOrder = { high: 1, medium: 2, low: 3 };
+                    return priorityOrder[a.priority] - priorityOrder[b.priority];
+                }
+                return a.completed - b.completed;
+            });
+
+            return (
+                <div className="animate-in fade-in slide-in-from-bottom-4 duration-500">
+                    <div className="flex justify-between items-center mb-6">
+                        <h2 className="text-xl font-bold text-[#57534E]">待辦清單</h2>
+                        <button 
+                            onClick={() => openModal('addTodo')}
+                            className="w-10 h-10 bg-[#8B7355] rounded-full flex items-center justify-center text-white shadow-lg shadow-[#8B7355]/20 active:scale-90 transition-transform hover:bg-[#6D5D4B]"
+                        >
+                            <Plus size={24} />
+                        </button>
+                    </div>
+
+                    <div className="space-y-3 pb-20">
+                        {sortedTodos.map(todo => (
+                            <div 
+                                key={todo.id} 
+                                className={`relative bg-white p-4 rounded-2xl border transition-all duration-300
+                                    ${todo.completed ? 'opacity-60 border-[#EBE5DE] bg-[#FAF9F6]' : 'border-[#EBE5DE] shadow-sm hover:shadow-md hover:border-[#D7C9B6]'}
+                                `}
+                            >
+                                <div className="flex items-start gap-3">
+                                    <button 
+                                        onClick={() => toggleComplete(todo)}
+                                        className={`mt-1 w-5 h-5 rounded-md border flex items-center justify-center transition-colors
+                                            ${todo.completed ? 'bg-[#8B7355] border-[#8B7355] text-white' : 'border-[#D7C9B6] hover:border-[#8B7355] text-transparent'}
+                                        `}
+                                    >
+                                        <CheckSquare size={14} />
+                                    </button>
+                                    
+                                    <div 
+                                        className="flex-1 cursor-pointer"
+                                        onClick={() => openModal('editTodo', todo)}
+                                    >
+                                        <div className="flex justify-between items-start">
+                                            <p className={`font-medium text-[#57534E] ${todo.completed ? 'line-through text-[#A8A29E]' : ''}`}>
+                                                {todo.text}
+                                            </p>
+                                            <span className={`text-[10px] px-2 py-0.5 rounded-full border font-medium ${getPriorityColor(todo.priority)}`}>
+                                                {getPriorityLabel(todo.priority)}
+                                            </span>
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+                        ))}
+                        {todos.length === 0 && (
+                            <div className="text-center py-10 text-[#A8A29E]">尚無待辦事項</div>
+                        )}
+                    </div>
+                </div>
+            );
+        };
+
+        const VendorView = ({ vendors, setVendors, openModal }) => {
+            const [searchTerm, setSearchTerm] = useState('');
+
+            const filteredVendors = vendors.filter(v => 
+                v.name.includes(searchTerm) || v.category.includes(searchTerm)
+            );
+
+            return (
+                <div className="animate-in fade-in slide-in-from-bottom-4 duration-500">
+                    <div className="sticky top-20 z-10 bg-[#FDFCF8]/95 pb-4 pt-2">
+                        <div className="relative">
+                            <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-[#A8A29E]" size={18} />
+                            <input 
+                                type="text" 
+                                placeholder="搜尋廠商名稱或類別..."
+                                className="w-full pl-10 pr-4 py-3 bg-white border border-[#EBE5DE] rounded-2xl text-sm focus:outline-none focus:ring-2 focus:ring-[#8B7355]/20 focus:border-[#8B7355] transition-all shadow-sm text-[#57534E] placeholder:text-[#D6D3D1]"
+                                value={searchTerm}
+                                onChange={(e) => setSearchTerm(e.target.value)}
+                            />
+                        </div>
+                    </div>
+
+                    <div className="flex justify-between items-end mb-4 px-2">
+                        <h3 className="font-bold text-[#57534E]">廠商列表</h3>
+                        <button 
+                            onClick={() => openModal('addVendor')}
+                            className="text-xs text-[#8B7355] font-bold bg-[#F5F0E6] px-3 py-1.5 rounded-full hover:bg-[#EBE5DE] transition-colors"
+                        >
+                            + 新增廠商
+                        </button>
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-3 pb-20">
+                        {filteredVendors.map(vendor => (
+                            <div key={vendor.id} className="bg-white p-4 rounded-2xl border border-[#EBE5DE] shadow-sm hover:shadow-md hover:border-[#D7C9B6] transition-all flex justify-between items-center group">
+                                <div 
+                                    className="flex-1 cursor-pointer"
+                                    onClick={() => openModal('editVendor', vendor)}
+                                >
+                                    <div className="text-xs text-[#8B7355] font-medium mb-1">{vendor.category}</div>
+                                    <h4 className="font-bold text-[#57534E]">{vendor.name}</h4>
+                                    <div className="text-[#A8A29E] text-xs mt-1 font-mono tracking-wide">{vendor.phone}</div>
+                                </div>
+                                
+                                <a 
+                                    href={`tel:${vendor.phone}`}
+                                    className="w-10 h-10 rounded-full bg-[#ECFCCB] text-[#4D7C0F] flex items-center justify-center border border-[#D9F99D] shadow-sm active:scale-90 transition-transform hover:bg-[#D9F99D]"
+                                >
+                                    <Phone size={20} />
+                                </a>
+                            </div>
+                        ))}
+                        {filteredVendors.length === 0 && (
+                            <div className="text-center py-12 text-[#A8A29E]">
+                                <Search size={40} className="mx-auto mb-3 opacity-20" />
+                                <p>找不到相關廠商</p>
+                            </div>
+                        )}
+                    </div>
+                </div>
+            );
+        };
+
+        const Modal = ({ type, data, onClose, onSave, onDelete }) => {
+            const [formData, setFormData] = useState(data || {});
+
+            useEffect(() => {
+                if (!data) {
+                    if (type.includes('Event')) setFormData({ date: new Date().toISOString().split('T')[0], time: '12:00', title: '', notes: '' });
+                    if (type.includes('Todo')) setFormData({ text: '', priority: 'medium' });
+                    if (type.includes('Vendor')) setFormData({ name: '', category: '', phone: '' });
+                }
+            }, [type, data]);
+
+            const handleChange = (e) => {
+                setFormData({ ...formData, [e.target.name]: e.target.value });
+            };
+
+            const getTitle = () => {
+                if (type === 'addEvent') return '新增日程';
+                if (type === 'editEvent') return '編輯日程';
+                if (type === 'addTodo') return '新增待辦';
+                if (type === 'editTodo') return '編輯待辦';
+                if (type === 'addVendor') return '新增廠商';
+                if (type === 'editVendor') return '編輯廠商';
+                return '';
+            };
+
+            return (
+                <div className="fixed inset-0 z-[60] flex items-center justify-center px-4">
+                    <div className="absolute inset-0 bg-[#44403C]/40 backdrop-blur-sm transition-opacity" onClick={onClose} />
+                    
+                    <div className="bg-[#FDFCF8] w-full max-w-sm rounded-3xl p-6 shadow-2xl relative z-10 animate-in zoom-in-95 duration-200 border border-[#EBE5DE]">
+                        <div className="flex justify-between items-center mb-6">
+                            <h3 className="text-lg font-bold text-[#57534E]">{getTitle()}</h3>
+                            <button onClick={onClose} className="p-1 hover:bg-[#F5F0E6] rounded-full text-[#A8A29E]"><X size={20} /></button>
+                        </div>
+
+                        <div className="space-y-4">
+                            {type.includes('Event') && (
+                                <>
+                                    <div>
+                                        <label className="block text-xs font-medium text-[#A8A29E] mb-1">標題</label>
+                                        <input name="title" value={formData.title || ''} onChange={handleChange} className="w-full p-3 rounded-xl bg-white border border-[#EBE5DE] focus:border-[#8B7355] focus:ring-2 focus:ring-[#8B7355]/20 outline-none text-[#57534E]" placeholder="輸入事項名稱..." />
+                                    </div>
+                                    <div className="grid grid-cols-2 gap-3">
+                                        <div>
+                                            <label className="block text-xs font-medium text-[#A8A29E] mb-1">日期</label>
+                                            <input type="date" name="date" value={formData.date || ''} onChange={handleChange} className="w-full p-3 rounded-xl bg-white border border-[#EBE5DE] outline-none text-[#57534E]" />
+                                        </div>
+                                        <div>
+                                            <label className="block text-xs font-medium text-[#A8A29E] mb-1">時間</label>
+                                            <input type="time" name="time" value={formData.time || ''} onChange={handleChange} className="w-full p-3 rounded-xl bg-white border border-[#EBE5DE] outline-none text-[#57534E]" />
+                                        </div>
+                                    </div>
+                                    <div>
+                                        <label className="block text-xs font-medium text-[#A8A29E] mb-1">備註</label>
+                                        <textarea 
+                                            name="notes" 
+                                            value={formData.notes || ''} 
+                                            onChange={handleChange} 
+                                            rows="3"
+                                            className="w-full p-3 rounded-xl bg-white border border-[#EBE5DE] focus:border-[#8B7355] focus:ring-2 focus:ring-[#8B7355]/20 outline-none resize-none text-[#57534E] text-sm" 
+                                            placeholder="輸入詳細內容、地點或注意事項..." 
+                                        />
+                                    </div>
+                                </>
+                            )}
+
+                            {type.includes('Todo') && (
+                                <>
+                                    <div>
+                                        <label className="block text-xs font-medium text-[#A8A29E] mb-1">待辦內容</label>
+                                        <input name="text" value={formData.text || ''} onChange={handleChange} className="w-full p-3 rounded-xl bg-white border border-[#EBE5DE] focus:border-[#8B7355] focus:ring-2 focus:ring-[#8B7355]/20 outline-none text-[#57534E]" placeholder="需要做什麼..." />
+                                    </div>
+                                    <div>
+                                        <label className="block text-xs font-medium text-[#A8A29E] mb-1">緊急程度</label>
+                                        <div className="grid grid-cols-3 gap-2">
+                                            {['low', 'medium', 'high'].map(p => (
+                                                <button
+                                                    key={p}
+                                                    onClick={() => setFormData({...formData, priority: p})}
+                                                    className={`py-2 rounded-xl text-sm font-medium border transition-all ${
+                                                        formData.priority === p 
+                                                            ? p === 'high' ? 'bg-[#FEF2F2] border-[#EF4444] text-[#B91C1C]' 
+                                                            : p === 'medium' ? 'bg-[#FFF7ED] border-[#F97316] text-[#C2410C]' 
+                                                            : 'bg-[#F0F9FF] border-[#0EA5E9] text-[#0369A1]'
+                                                            : 'bg-white border-[#EBE5DE] text-[#A8A29E] hover:bg-[#FAF9F6]'
+                                                    }`}
+                                                >
+                                                    {p === 'high' ? '緊急' : p === 'medium' ? '一般' : '低'}
+                                                </button>
+                                            ))}
+                                        </div>
+                                    </div>
+                                </>
+                            )}
+
+                            {type.includes('Vendor') && (
+                                <>
+                                    <div>
+                                        <label className="block text-xs font-medium text-[#A8A29E] mb-1">廠商名稱</label>
+                                        <input name="name" value={formData.name || ''} onChange={handleChange} className="w-full p-3 rounded-xl bg-white border border-[#EBE5DE] outline-none text-[#57534E]" placeholder="例如：陳師傅水電" />
+                                    </div>
+                                    <div>
+                                        <label className="block text-xs font-medium text-[#A8A29E] mb-1">類別</label>
+                                        <input name="category" value={formData.category || ''} onChange={handleChange} className="w-full p-3 rounded-xl bg-white border border-[#EBE5DE] outline-none text-[#57534E]" placeholder="例如：水電維修" />
+                                    </div>
+                                    <div>
+                                        <label className="block text-xs font-medium text-[#A8A29E] mb-1">電話</label>
+                                        <input name="phone" value={formData.phone || ''} onChange={handleChange} className="w-full p-3 rounded-xl bg-white border border-[#EBE5DE] outline-none text-[#57534E]" placeholder="09xx-xxx-xxx" />
+                                    </div>
+                                </>
+                            )}
+
+                            <div className="flex gap-3 mt-8">
+                                {data && (
+                                    <button 
+                                        onClick={() => {
+                                            let deleteType = '';
+                                            if (type.includes('Event')) deleteType = 'event';
+                                            if (type.includes('Todo')) deleteType = 'todo';
+                                            if (type.includes('Vendor')) deleteType = 'vendor';
+                                            onDelete(data.id, deleteType);
+                                            onClose();
+                                        }}
+                                        className="p-3 rounded-xl bg-[#FEF2F2] text-[#EF4444] hover:bg-[#FEE2E2] transition-colors"
+                                    >
+                                        <Trash2 size={20} />
+                                    </button>
+                                )}
+                                <button 
+                                    onClick={() => onSave(formData)}
+                                    className="flex-1 py-3 rounded-xl bg-[#8B7355] text-white font-bold shadow-lg shadow-[#8B7355]/20 hover:bg-[#6D5D4B] active:scale-95 transition-all"
+                                >
+                                    儲存
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            );
+        };
+
+        const root = createRoot(document.getElementById('root'));
+        root.render(<App />);
+    </script>
+</body>
+</html>
